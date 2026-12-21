@@ -1,0 +1,1066 @@
+--- a/Assets/Scrips/Elements/AbnormalStateDataBase.cs
++++ b/Assets/Scrips/Elements/AbnormalStateDataBase.cs
+@@ -1,2 +1,3 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ // Decompiled with JetBrains decompiler
+ // Type: Elements.Battle.PLFCLLHLDOO
+@@ -145,4 +146,5 @@
+             float time = 0.0f;
+             float intervalCount = 0.0f;
++            var battle = BattleManager;
+             Enable = true;
+             remaining = StayTime;
+@@ -153,21 +155,19 @@
+                 //if (plfcllhldoo.BattleManager.GetBlackOutUnitLength() == 0 && (UnityEngine.Object) plfcllhldoo.skillEffect != (UnityEngine.Object) null)
+                 //  plfcllhldoo.skillEffect.SetSortOrderBack();
+-                if (BattleManager.Instance.PositionChanged(ref skillTargetCacheKey))
+-                {
+-                    updateTarget();
+-                }
+-
+-                if (ExecType == eFieldExecType.REPEAT)
+-                {
+-                    if (BattleManager.GetBlackOutUnitLength() == 0)
+-                        intervalCount += BattleManager.DeltaTime_60fps;
++                if (battle.PositionChanged(ref skillTargetCacheKey)) updateTarget();
++                bool running = battle.GetBlackOutUnitLength() == 0;
++                if (running && ExecType == eFieldExecType.REPEAT)
++                {
++                    intervalCount += BattleManager.DeltaTime_60fps;
+                     if (intervalCount > 1.0)
+                     {
+                         intervalCount = 0.0f;
+                         OnRepeat();
++                        // A hit can itself begin a new blackout.
++                        running = battle.GetBlackOutUnitLength() == 0;
+                     }
+                 }
+ 
+-                if (BattleManager.GetBlackOutUnitLength() == 0)
++                if (running)
+                 {
+                     time += BattleManager.DeltaTime_60fps;
+--- a/Assets/Scrips/Elements/ActionParameter.cs
++++ b/Assets/Scrips/Elements/ActionParameter.cs
+@@ -1,2 +1,3 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ // Decompiled with JetBrains decompiler
+ // Type: Elements.ActionParameter
+@@ -109,5 +110,15 @@
+         public Action OnInitWhenNoTarget { get; set; }
+ 
+-        public bool CancelByIfForAll { get; set; }
++        internal List<ActionDelay> TickWaits;
++        private bool cancelByIfForAll;
++        public bool CancelByIfForAll
++        {
++            get => cancelByIfForAll;
++            set
++            {
++                cancelByIfForAll = value;
++                if (value) ActionDelay.WakeAll(TickWaits);
++            }
++        }
+ 
+         public bool NoDelayExecByTriggerOnly { get; set; }
+--- a/Assets/Scrips/Elements/Battle/BattleManager.cs
++++ b/Assets/Scrips/Elements/Battle/BattleManager.cs
+@@ -1,2 +1,3 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ // Decompiled with JetBrains decompiler
+ // Type: Elements.Battle.BattleManager
+@@ -49,5 +50,5 @@
+ 
+         public ScriptManager scriptMgr;
+-        public static int randomCounter;
++        [ThreadStatic] public static int randomCounter;
+         private static readonly Predicate<UnitCtrl> s_IsPartsBossPredicate = u => u.IsPartsBoss;
+         public AutoubManager ubmanager = new AutoubManager();
+@@ -198,5 +199,14 @@
+         public const float SKILL_VOICE_MIN_DELAY = 0.5f;
+         private eBattleClearType clearType;
+-        public bool IsPausingEffectSkippedInThisFrame;
++        private bool _skipPause;
++        public bool IsPausingEffectSkippedInThisFrame
++        {
++            get => _skipPause;
++            set
++            {
++                if (value != _skipPause) CoroutineManager?.LocalSystem?.PauseChanged();
++                _skipPause = value;
++            }
++        }
+         //[NonSerialized]
+         //public bool OnlyAutoClearFlag;
+@@ -755,4 +765,6 @@
+         public bool[][] IsSkillReadyFrames;
+         internal Dictionary<int, int> _unitIdToSlot;
++        private readonly int[] cachedSlotIds = new int[10];
++        private int cachedSlotCount;
+         public SkillReadyFrameHistory IsSkillReady { get; private set; }
+         private const int MaxFrames = 5400;
+@@ -878,5 +890,5 @@
+ 
+             var framePhaseStartTicks = StartUpdateFrameDiagnosticsPhase(collectFrameDiagnostics);
+-            _allocSnapshot = GC.GetAllocatedBytesForCurrentThread();
++            if (collectFrameDiagnostics) _allocSnapshot = GC.GetAllocatedBytesForCurrentThread();
+ #endif
+ 
+@@ -925,5 +937,5 @@
+                     finishBattle(eBattleResult.TIME_OVER);
+ #if ENABLE_THREADING
+-                    AllocOther += GC.GetAllocatedBytesForCurrentThread() - _allocSnapshot;
++                    if (collectFrameDiagnostics) AllocOther += GC.GetAllocatedBytesForCurrentThread() - _allocSnapshot;
+                     RecordUpdateFrameDiagnosticsPhase(collectFrameDiagnostics, ref framePhaseStartTicks, ref UpdateFrameTimeTicks);
+ #endif
+@@ -1016,5 +1028,5 @@
+                     //this.UnitUiCtrl.HideSettingButtons();
+ #if ENABLE_THREADING
+-                    AllocOther += GC.GetAllocatedBytesForCurrentThread() - _allocSnapshot;
++                    if (collectFrameDiagnostics) AllocOther += GC.GetAllocatedBytesForCurrentThread() - _allocSnapshot;
+                     RecordUpdateFrameDiagnosticsPhase(collectFrameDiagnostics, ref framePhaseStartTicks, ref UpdateFrameTimeTicks);
+ #endif
+@@ -1026,5 +1038,5 @@
+             {
+ #if ENABLE_THREADING
+-                AllocOther += GC.GetAllocatedBytesForCurrentThread() - _allocSnapshot;
++                if (collectFrameDiagnostics) AllocOther += GC.GetAllocatedBytesForCurrentThread() - _allocSnapshot;
+                 RecordUpdateFrameDiagnosticsPhase(collectFrameDiagnostics, ref framePhaseStartTicks, ref UpdateFrameTimeTicks);
+ #endif
+@@ -1035,6 +1047,7 @@
+ #endif
+ #if ENABLE_THREADING
+-            var allocCurrent = GC.GetAllocatedBytesForCurrentThread();
+-            _allocSnapshot = allocCurrent;
++            long allocCurrent = 0;
++            if (collectFrameDiagnostics) allocCurrent = GC.GetAllocatedBytesForCurrentThread();
++            if (collectFrameDiagnostics) _allocSnapshot = allocCurrent;
+ #endif
+             //this.UnitUiCtrl._Update(_canUpdateTime);
+@@ -1059,7 +1072,7 @@
+ #if ENABLE_THREADING
+             RecordUpdateFrameDiagnosticsPhase(collectFrameDiagnostics, ref framePhaseStartTicks, ref UpdateFrameUnitEffectTicks);
+-            allocCurrent = GC.GetAllocatedBytesForCurrentThread();
+-            AllocUnitUpdate += allocCurrent - _allocSnapshot;
+-            _allocSnapshot = allocCurrent;
++            if (collectFrameDiagnostics) allocCurrent = GC.GetAllocatedBytesForCurrentThread();
++            if (collectFrameDiagnostics) AllocUnitUpdate += allocCurrent - _allocSnapshot;
++            if (collectFrameDiagnostics) _allocSnapshot = allocCurrent;
+ #endif
+             //if (this.JJCJONPDGIM != 0 && this.UnitUiCtrl.UnitCtrls != null && (this.EnemyList != null && !this.callStartCutIn()))
+@@ -1067,6 +1080,6 @@
+             bool shouldUpdateCoroutine = FrameCount != 0 && (EnemyList != null && !callStartCutIn() && !IsPausingEffectSkippedInThisFrame);
+             RecordUpdateFrameDiagnosticsPhase(collectFrameDiagnostics, ref framePhaseStartTicks, ref UpdateFrameCutInCheckTicks);
+-            allocCurrent = GC.GetAllocatedBytesForCurrentThread();
+-            _allocSnapshot = allocCurrent;
++            if (collectFrameDiagnostics) allocCurrent = GC.GetAllocatedBytesForCurrentThread();
++            if (collectFrameDiagnostics) _allocSnapshot = allocCurrent;
+             if (shouldUpdateCoroutine)
+ #else
+@@ -1076,6 +1089,6 @@
+                 CoroutineManager._Update();
+ #if ENABLE_THREADING
+-                allocCurrent = GC.GetAllocatedBytesForCurrentThread();
+-                AllocCoroutineMgr += allocCurrent - _allocSnapshot;
++                if (collectFrameDiagnostics) allocCurrent = GC.GetAllocatedBytesForCurrentThread();
++                if (collectFrameDiagnostics) AllocCoroutineMgr += allocCurrent - _allocSnapshot;
+ #endif
+             }
+@@ -1090,6 +1103,6 @@
+             // }
+ #if ENABLE_THREADING
+-            allocCurrent = GC.GetAllocatedBytesForCurrentThread();
+-            _allocSnapshot = allocCurrent;
++            if (collectFrameDiagnostics) allocCurrent = GC.GetAllocatedBytesForCurrentThread();
++            if (collectFrameDiagnostics) _allocSnapshot = allocCurrent;
+ #endif
+             unitSpineControllerList.ForEach(spineCtrl => spineCtrl.RealUpdate(true));
+@@ -1118,12 +1131,14 @@
+                 if (frame < MaxFrames && IsSkillReadyFrames != null && _unitIdToSlot != null)
+                 {
+-                    for (int i = 0; i < UnitList.Count && i < IsSkillReadyFrames[frame].Length; i++)
+-                    {
+-                        if (_unitIdToSlot.TryGetValue(UnitList[i].UnitId, out int slot) &&
+-                            slot >= 0 &&
+-                            slot < IsSkillReadyFrames[frame].Length)
+-                        {
+-                            IsSkillReadyFrames[frame][slot] = UnitList[i].IsSkillReady;
+-                        }
++                    var snapshot = IsSkillReadyFrames[frame];
++                    int limit = Math.Min(UnitList.Count, snapshot.Length);
++                    for (int i=0; i<limit; i++)
++                    {
++                        var u = UnitList[i];
++                        var id = u.UnitId;
++                        if (i < cachedSlotCount && cachedSlotIds[i] == id && id > 0)
++                            snapshot[i] = u.IsSkillReady;
++                        else if (_unitIdToSlot.TryGetValue(id, out int slot) && (uint)slot < (uint)snapshot.Length)
++                            snapshot[slot] = u.IsSkillReady;
+                     }
+                 }
+@@ -1145,7 +1160,7 @@
+ #if ENABLE_THREADING
+             RecordUpdateFrameDiagnosticsPhase(collectFrameDiagnostics, ref framePhaseStartTicks, ref UpdateFrameSkillReadyTicks);
+-            allocCurrent = GC.GetAllocatedBytesForCurrentThread();
+-            AllocSpineEffect += allocCurrent - _allocSnapshot;
+-            _allocSnapshot = allocCurrent;
++            if (collectFrameDiagnostics) allocCurrent = GC.GetAllocatedBytesForCurrentThread();
++            if (collectFrameDiagnostics) AllocSpineEffect += allocCurrent - _allocSnapshot;
++            if (collectFrameDiagnostics) _allocSnapshot = allocCurrent;
+ #endif
+ 
+@@ -1166,5 +1181,5 @@
+             }
+ #if ENABLE_THREADING
+-            AllocOther += GC.GetAllocatedBytesForCurrentThread() - _allocSnapshot;
++            if (collectFrameDiagnostics) AllocOther += GC.GetAllocatedBytesForCurrentThread() - _allocSnapshot;
+             RecordUpdateFrameDiagnosticsPhase(collectFrameDiagnostics, ref framePhaseStartTicks, ref UpdateFrameTailTicks);
+ #endif
+@@ -5063,7 +5078,13 @@
+ #if ENABLE_THREADING
+             _unitIdToSlot.Clear();
++            cachedSlotCount = Math.Min(UnitList.Count, cachedSlotIds.Length);
+             for (int i = 0; i < UnitList.Count; i++)
+             {
+                 _unitIdToSlot[UnitList[i].UnitId] = i;
++            }
++            for (int i = 0; i < cachedSlotCount; i++)
++            {
++                int uid = UnitList[i].UnitId;
++                cachedSlotIds[i] = _unitIdToSlot[uid] == i ? uid : -1;
+             }
+ #endif
+--- a/Assets/Scrips/Elements/Battle/BattleUnionBurstController.cs
++++ b/Assets/Scrips/Elements/Battle/BattleUnionBurstController.cs
+@@ -1,2 +1,3 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ // Decompiled with JetBrains decompiler
+ // Type: Elements.Battle.KGNDCAGJKDC
+@@ -123,7 +124,7 @@
+ 
+                 var ready = unitCtrl.JudgeSkillReadyAndIsMyTurn();
+-                bool hasCurrentFrameAutoPoint = unitCtrl.critPoint?.frame == BattleHeaderController.CurrentFrameCount &&
+-                                                unitCtrl.critPoint.description2 == "AUTO";
+-                if (ready && !unitCtrl.lastCanReleaseSkill && hasCurrentFrameAutoPoint)
++                if (ready && !unitCtrl.lastCanReleaseSkill &&
++                    unitCtrl.critPoint?.frame == BattleHeaderController.CurrentFrameCount &&
++                    unitCtrl.critPoint.description2 == "AUTO")
+                     unitCtrl.critPoint.hasRepeatedPressCandidate = true;
+                 unitCtrl.lastCanReleaseSkill = ready;
+--- a/Assets/Scrips/Elements/BattleActions/WaveStartIdleAction.cs
++++ b/Assets/Scrips/Elements/BattleActions/WaveStartIdleAction.cs
+@@ -1,2 +1,3 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ // Decompiled with JetBrains decompiler
+ // Type: Elements.WaveStartIdleAction
+@@ -26,4 +27,5 @@
+       {
+         _source.SkillAreaWidthList[_skill.SkillId] = _source.SearchAreaSize;
++        _source.ForgetSkillRange();
+       }
+       else
+--- a/Assets/Scrips/Elements/CoroutineData.cs
++++ b/Assets/Scrips/Elements/CoroutineData.cs
+@@ -1,2 +1,3 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ // Decompiled with JetBrains decompiler
+ // Type: Elements.CoroutineData
+@@ -96,5 +97,5 @@
+             else
+             {
+-                base.Update();
++                if (Ticks != null) Ticks.Run(); else base.Update();
+                 toUpdate.Clear();
+                 foreach (var value in CoroutineDataDictionary.Values)
+@@ -187,5 +188,11 @@
+             else
+             {
+-                counters = base.UpdateWithDiagnostics();
++                if (Ticks != null)
++                {
++                    counters.TopLevelCoroutineCount = Ticks.Count;
++                    counters.MoveNextCount = Ticks.Count;
++                    Ticks.Run();
++                }
++                else counters = base.UpdateWithDiagnostics();
+                 counters.UnitBoundBucketCount = CoroutineDataDictionary.Count;
+                 toUpdate.Clear();
+--- a/Assets/Scrips/Elements/CoroutineDataBase.cs
++++ b/Assets/Scrips/Elements/CoroutineDataBase.cs
+@@ -1,2 +1,3 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ // Decompiled with JetBrains decompiler
+ // Type: Elements.CoroutineDataBase
+@@ -31,4 +32,5 @@
+   public class CoroutineDataBase
+   {
++    internal TickStream Ticks;
+     public List<IEnumerator> CoroutineList = new List<IEnumerator>();
+ 
+@@ -46,4 +48,5 @@
+     public void Update()
+     { 
++      if (Ticks != null) { Ticks.Run(); return; }
+       if (CoroutineList.Count <= 0)
+         return;
+@@ -67,4 +70,10 @@
+       };
+ 
++      if (Ticks != null)
++      {
++        counters.TopLevelCoroutineCount = counters.MoveNextCount = Ticks.Count;
++        Ticks.Run();
++        return counters;
++      }
+       if (CoroutineList.Count <= 0)
+         return counters;
+--- a/Assets/Scrips/Elements/CoroutineManager.cs
++++ b/Assets/Scrips/Elements/CoroutineManager.cs
+@@ -1,2 +1,3 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ // Decompiled with JetBrains decompiler
+ // Type: Elements.CoroutineManager
+@@ -69,4 +70,10 @@
+     };
+ 
++    internal TickStream LocalSystem => coroutineDataDictionary[(int)ePauseType.SYSTEM].Ticks;
++    internal void UseTickStream(bool enabled)
++    {
++      var sys = coroutineDataDictionary[(int)ePauseType.SYSTEM];
++      sys.Ticks = enabled ? (sys.Ticks ?? new TickStream()) : null;
++    }
+     public bool SystemPause { get; set; }
+ 
+@@ -94,11 +101,17 @@
+       if (unit == null)
+       {
+-        data.CoroutineList.Add(cr);
++        if (data.Ticks != null) data.Ticks.Add(cr);
++        else data.CoroutineList.Add(cr);
+       }
+       else
+       {
+-        if (!data.CoroutineDataDictionary.ContainsKey(unit))
+-          data.CoroutineDataDictionary.Add(unit, new CoroutineDataBase());
+-        data.CoroutineDataDictionary[unit].CoroutineList.Add(cr);
++        if (!data.CoroutineDataDictionary.TryGetValue(unit,out var bucket))
++        {
++          bucket=new CoroutineDataBase();
++          if (data.Ticks != null) bucket.Ticks=new TickStream(data.Ticks);
++          data.CoroutineDataDictionary.Add(unit,bucket);
++        }
++        if (bucket.Ticks != null) bucket.Ticks.Add(cr);
++        else bucket.CoroutineList.Add(cr);
+       }
+     }
+@@ -114,4 +127,7 @@
+     public void ClearAll()
+     {
++        foreach (var bucket in coroutineDataDictionary[(int)ePauseType.SYSTEM].CoroutineDataDictionary.Values)
++            bucket.Ticks?.Clear();
++        LocalSystem?.Clear();
+         coroutineDataDictionary[0].Destroy();
+         coroutineDataDictionary[1].Destroy();
+@@ -127,4 +143,5 @@
+     private void OnDestroy()
+     {
++      LocalSystem?.Clear();
+       foreach (var coroutineData in coroutineDataDictionary)
+       {
+--- a/Assets/Scrips/Elements/DoubleWithEx.cs
++++ b/Assets/Scrips/Elements/DoubleWithEx.cs
+@@ -1,2 +1,3 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ using System;
+ using System.Collections.Generic;
+@@ -217,7 +218,10 @@
+         }
+ 
+-        public static Random rndd = new Random();
+-        public static UnityRandom rand = new UnityRandom();
+-        public static List<int> cachedSeed = new List<int>();
++        [ThreadStatic] private static Random _tls_rndd;
++        public static Random rndd => _tls_rndd ??= new Random();
++        [ThreadStatic] private static UnityRandom _tls_rand;
++        public static UnityRandom rand => _tls_rand ??= new UnityRandom();
++        [ThreadStatic] private static List<int> _tls_cachedSeed;
++        public static List<int> cachedSeed => _tls_cachedSeed ??= new List<int>();
+         public static void SetState(int seed)
+         {
+--- a/Assets/Scrips/Elements/FloatWithEx.cs
++++ b/Assets/Scrips/Elements/FloatWithEx.cs
+@@ -1,2 +1,3 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ using System;
+ using System.Collections.Generic;
+@@ -41,7 +42,10 @@
+         }
+ 
+-        private static Random rndd = new Random();
+-        private static UnityRandom rand = new UnityRandom();
+-        private static List<int> cachedSeed = new List<int>();
++        [ThreadStatic] private static Random _tls_rndd;
++        private static Random rndd => _tls_rndd ??= new Random();
++        [ThreadStatic] private static UnityRandom _tls_rand;
++        private static UnityRandom rand => _tls_rand ??= new UnityRandom();
++        [ThreadStatic] private static List<int> _tls_cachedSeed;
++        private static List<int> cachedSeed => _tls_cachedSeed ??= new List<int>();
+         public static void SetState(int seed)
+         {
+--- a/Assets/Scrips/Elements/LongWithEx.cs
++++ b/Assets/Scrips/Elements/LongWithEx.cs
+@@ -1,2 +1,3 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ using Elements;
+ using PCRCaculator.Guild;
+@@ -214,7 +215,10 @@
+         }
+ 
+-        private static Random rndd = new Random();
+-        private static UnityRandom rand = new UnityRandom();
+-        private static List<int> cachedSeed = new List<int>();
++        [ThreadStatic] private static Random _tls_rndd;
++        private static Random rndd => _tls_rndd ??= new Random();
++        [ThreadStatic] private static UnityRandom _tls_rand;
++        private static UnityRandom rand => _tls_rand ??= new UnityRandom();
++        [ThreadStatic] private static List<int> _tls_cachedSeed;
++        private static List<int> cachedSeed => _tls_cachedSeed ??= new List<int>();
+         public static void SetState(int seed)
+         {
+--- a/Assets/Scrips/Elements/SealData.cs
++++ b/Assets/Scrips/Elements/SealData.cs
+@@ -1,2 +1,3 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ // Decompiled with JetBrains decompiler
+ // Type: Elements.SealData
+@@ -175,5 +176,6 @@
+ 		public int Max { get; set; }
+ 
+-		private int currentSealId { get; set; }
++        private int currentSealId { get; set; }
++        private Dictionary<int, TickAlarm> timers;
+ 
+ 		private List<int> enableSealIdList { get; set; }
+@@ -200,4 +202,5 @@
+ 				int key = enableSealIdList[0];
+ 				enableSealIdList.RemoveAt(0);
++                if (timers != null && timers.TryGetValue(key, out var alarm)) alarm.Wake();
+ 				if (_isPassiveSeal && updateDataDic.ContainsKey(key))
+ 				{
+@@ -244,13 +247,35 @@
+ 				}
+ 			}
+-			IEnumerator enumerator = updateData(_limitTime, _target, _iconType, currentSealId);
++			var stream = BattleManager.Instance.CoroutineManager.LocalSystem;
++            int count = stream != null && _target.button == null && !_target.IdleOnly && !_target.IsDead
++                && enableSealIdList.Contains(currentSealId) ? TickMath.Count(_limitTime, true) : 0;
++            var alarm = count > 0 ? new TickAlarm(count) : null;
++            IEnumerator enumerator = updateData(_limitTime, _target, _iconType, currentSealId, alarm);
+ 			updateDataDic.Add(currentSealId, enumerator);
+-			_target.AppendCoroutine(enumerator, ePauseType.SYSTEM);
++			if (alarm != null)
++            {
++                (timers ??= new())[currentSealId] = alarm;
++                stream.Arm(_target, enumerator, alarm);
++            }
++            else _target.AppendCoroutine(enumerator, ePauseType.SYSTEM);
+ 			currentSealId++;
+ 		}
+ 
+-		private IEnumerator updateData(float _limitTime, UnitCtrl _target, eStateIconType _iconType, int _sealId)
+-		{
+-			var total = _limitTime;
++		private IEnumerator updateData(float _limitTime, UnitCtrl _target, eStateIconType _iconType, int _sealId, TickAlarm alarm)
++        {
++            // Seal expiry is checked before subtraction, so its last decrement
++            // still yields; removal is on the following SYSTEM pass even if paused.
++            if (alarm != null)
++            {
++                while (alarm.Left>0 && !_target.IdleOnly && !_target.IsDead && enableSealIdList.Contains(_sealId))
++                {
++                    if (_target.DeltaTimeForPause > 0) --alarm.Left;
++                    yield return null;
++                }
++                timers.Remove(_sealId);
++            }
++            else
++            {
++            var total = _limitTime;
+ 			while (_limitTime > 0f && !_target.IdleOnly && !_target.IsDead && enableSealIdList.Contains(_sealId))
+ 			{
+@@ -264,5 +289,6 @@
+ 				yield return null;
+ 			}
+-			enableSealIdList.Remove(_sealId);
++            }
++            enableSealIdList.Remove(_sealId);
+ 			Count--;
+ 			OnRemoveAction?.Invoke(_sealId, Count == 0);
+--- a/Assets/Scrips/Elements/Skill.cs
++++ b/Assets/Scrips/Elements/Skill.cs
+@@ -1,2 +1,3 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ // Decompiled with JetBrains decompiler
+ // Type: Elements.Skill
+@@ -43,4 +44,5 @@
+         [JsonIgnore]
+         public bool Cancel;
++        [NonSerialized, JsonIgnore] internal List<ActionDelay> TickWaits;
+         public bool DisableOtherCharaOnStart;
+         [JsonIgnore]
+--- a/Assets/Scrips/Elements/TeamEnhanceParameter.cs
++++ b/Assets/Scrips/Elements/TeamEnhanceParameter.cs
+@@ -1,2 +1,3 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ using System;
+ using System.Collections;
+@@ -108,4 +109,9 @@
+         public static Dictionary<int, int> ExpandTalentSkillLevels(
+             Dictionary<int, int> savedSkillNodes,
++            Dictionary<int, TalentSkillNode> nodeDataDict) =>
++            LocalNodeMemo<TalentSkillNode>.Expand(savedSkillNodes, nodeDataDict, ComputeExpandTalentSkillLevels);
++
++        private static Dictionary<int, int> ComputeExpandTalentSkillLevels(
++            Dictionary<int, int> savedSkillNodes,
+             Dictionary<int, TalentSkillNode> nodeDataDict)
+         {
+@@ -145,4 +151,9 @@
+ 
+         public static Dictionary<int, int> ExpandTeamSkillLevels(
++            Dictionary<int, int> savedSkillNodes,
++            Dictionary<int, TeamSkillNode> nodeDataDict) =>
++            LocalNodeMemo<TeamSkillNode>.Expand(savedSkillNodes, nodeDataDict, ComputeExpandTeamSkillLevels);
++
++        private static Dictionary<int, int> ComputeExpandTeamSkillLevels(
+             Dictionary<int, int> savedSkillNodes,
+             Dictionary<int, TeamSkillNode> nodeDataDict)
+--- a/Assets/Scrips/Elements/UnitActionController.cs
++++ b/Assets/Scrips/Elements/UnitActionController.cs
+@@ -1,2 +1,3 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ // Decompiled with JetBrains decompiler
+ // Type: Elements.UnitActionController
+@@ -1625,12 +1626,11 @@
+                 }
+             float time = _first ? _starttime + _skill.CutInSkipTime : _starttime;
+-            long[] ids = new long[_action.ExecTime.Length];
+             for (int i = 0; i < _action.ExecTime.Length; ++i)
+             {
+-                ids[i] = 0L;
++                long occurrence = 0L;
+                 long int64 = Convert.ToInt64(_action.ActionId);
+-                while (battleManager.activeActionIds.Contains(int64 * 100L + ids[i]))
+-                    ++ids[i];
+-                long actionIndivisualId = int64 * 100L + ids[i];
++                while (battleManager.activeActionIds.Contains(int64 * 100L + occurrence))
++                    ++occurrence;
++                long actionIndivisualId = int64 * 100L + occurrence;
+                 _target.Owner.ActionsTargetOnMe.Add(actionIndivisualId);
+                 battleManager.activeActionIds.Add(actionIndivisualId);
+@@ -1642,5 +1642,12 @@
+                     {
+                         if (waitTime > (double)time && (_action.ActionType != eActionType.TRIGER || _action.ActionDetail1 != 4))
++                        {
++                            var delay = waitTime - time >= 0.25f
++                                ? ActionDelay.Request(battleManager.CoroutineManager.LocalSystem,
++                                    _skill, _action, _ignoreCancel, time, waitTime)
++                                : null;
+                             yield return null;
++                            if (delay != null) time = delay.Time;
++                        }
+                         else
+                             goto label_17;
+@@ -1664,5 +1671,5 @@
+                 }
+                 else
+-                    _action.IdOffsetDictionary[_target] = ids[i];
++                    _action.IdOffsetDictionary[_target] = occurrence;
+ 
+                 if (i == _action.ExecTime.Length - 1 && _action.OnActionEnd != null && (_action.ActionType != eActionType.CONTINUOUS_ATTACK && _action.ActionType != eActionType.MOVE))
+@@ -2971,4 +2978,5 @@
+             }
+             skill.Cancel = true;
++            ActionDelay.WakeAll(skill.TickWaits);
+         }
+ 
+--- a/Assets/Scrips/Elements/UnitCtrl.cs
++++ b/Assets/Scrips/Elements/UnitCtrl.cs
+@@ -1,2 +1,3 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ // Decompiled with JetBrains decompiler
+ // Type: Elements.UnitCtrl
+@@ -33,7 +34,9 @@
+     public partial class UnitCtrl : FixedTransformMonoBehavior, ISingletonField
+     {
++        internal UnitClock LocalBuffClock;
+         public class BuffDebuffCoroutineDataSet // TypeDefIndex: 2261
+         {
+             // Properties
++            internal TickAlarm Alarm;
+             public IEnumerator Coroutine { get; set; }
+             public bool Enable { get; set; }
+@@ -1513,4 +1516,5 @@
+             {
+                 battleManager.QueueUpdateSkillTarget();
++                if (value && !_isDead) LocalBuffClock?.Invalidate();
+                 _isDead = value;
+             }
+@@ -4146,7 +4150,19 @@
+         }
+ 
++        private int lastRangeSkill = -1;
++        internal void ForgetSkillRange() => lastRangeSkill = -1;
++
++        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+         public void UpdateSkillTarget()
+         {
+-            var distance = SkillAreaWidthList[UnionBurstSkillId];
++            int id = UnionBurstSkillId;
++            if (lastRangeSkill == id && id > 0 && !battleManager.PositionChanged(skillTargetCacheKeyForSkillReady))
++                return;
++            RefreshSkillTarget(id);
++        }
++        private void RefreshSkillTarget(int id)
++        {
++            var distance = SkillAreaWidthList[id];
++            lastRangeSkill = id;
+ 
+             if (distance == lastSearchDistanceForSkillReady &&
+@@ -4619,4 +4635,5 @@
+             set
+             {
++                if (value != m_bPause) LocalBuffClock?.OnPauseChange();
+                 m_bPause = value;
+                 if (m_bPause)
+@@ -5878,4 +5895,5 @@
+ 
+             int currentBehaviourIndex = _index;
++            var liveIndices = overlapAbnormalStateIndexList[_abnormalState];
+             /*
+             if (_abnormalState == eAbnormalState.SLOW_OVERLAP || _abnormalState == eAbnormalState.HASTE_OVERLAP)
+@@ -5887,5 +5905,5 @@
+             {
+                 yield return null;
+-                if (!overlapAbnormalStateIndexList[_abnormalState].Contains(currentBehaviourIndex))
++                if (!liveIndices.Contains(currentBehaviourIndex))
+                 {
+                     break;
+@@ -7940,10 +7958,14 @@
+             //if (_effectType == eEffectType.COMMON)
+             //{ }  //this.CreateBuffDebuffEffect(_skillId, _isBuff, _source);
+-            string valueStr = "";
+-            foreach (var i in _value.Values)
+-            {
+-                valueStr += i + ",";
+-            }
+-            string describe = _describe ?? ("对目标添加" + _kind.GetDescription() + (_isBuff ? "BUFF" : "DEBUFF") + ",值" + valueStr + "持续时间" + _time + "秒");
++            string describe = _describe;
++#if REDUCE_ANALYSE
++            if (describe == null && (MyGameCtrl.Instance.BattleStats.NeedsBuffFlow() ||
++                ((_kind == BuffParamKind.DEF || _kind == BuffParamKind.MAGIC_DEF) && MyGameCtrl.Instance.BattleStats.NeedsBossDef())))
++#endif
++            {
++                string valueStr = "";
++                foreach (var i in _value.Values) valueStr += i + ",";
++                describe ??= "对目标添加" + _kind.GetDescription() + (_isBuff ? "BUFF" : "DEBUFF") + ",值" + valueStr + "持续时间" + _time + "秒";
++            }
+ #if !REDUCE_ANALYSE
+             action?.Invoke(describe);
+@@ -8000,5 +8022,8 @@
+             if (!_cr.Coroutine.MoveNext())
+                 return;
+-            AppendCoroutine(_cr.Coroutine, ePauseType.SYSTEM);
++            if (_cr.Alarm == null)
++                AppendCoroutine(_cr.Coroutine, ePauseType.SYSTEM);
++            else
++                battleManager.CoroutineManager.LocalSystem.Arm(this, _cr.Coroutine, _cr.Alarm);
+ 
+         }
+@@ -8022,5 +8047,8 @@
+             {
+                 if (data.EnvironmentId == _environmentId)
++                {
++                    data.Alarm?.Wake();
+                     data.Enable = false;
++                }
+             }
+ 
+@@ -8056,4 +8084,5 @@
+         private void clearHistoryBuffNoMatter()
+         {
++            LocalBuffClock?.Invalidate();
+             for (int i = 1; i <= buffDebuffIndex; ++i)
+                 buffDebuffFlag[i] |= 1; // dispelled
+@@ -8095,4 +8124,5 @@
+         private void dispelBuffDebuffImmediately()
+         {
++            LocalBuffClock?.Invalidate();
+             isStopBuffDebuffEffectTimer = true;
+             for (int num = buffDebuffCoroutineList.Count - 1; num >= 0; num--)
+@@ -8151,28 +8181,30 @@
+             }
+             EnableBuffParam(_kind, _value, true, _source, _isBuff, _additional, _isShowIcon, _maxTime, _triggerCall: _triggerCall, _skillId: _skillId, _actionId: _actionId, _describe: _describe);
+-            MyGameCtrl.Instance.BattleStats.RecordBuffDebuffStart(eventToken, this, _source, _kind, _isBuff, (long)_value.Values.Sum(v => v), _skillId, _actionId, _describe);
+-            float time = 0.0f;
+-            var buffId = getBuffDebuffParamValue(_kind, _isBuff, _additional);
+-            while (true)
+-            {
+-                if (!_coroutineDataSet.Enable)
+-                    break;
+-
+-                if (!isStopBuffDebuffEffectTimer && FlagDeltaTimeForPause)
+-                {
+-                    if ((time += BattleManager.DeltaTime_60fps) > _maxTime)
+-                        break;
+-                }
+-                /*
+-                if (time > 1f)
+-                {
+-                    buffDebuffSkilIds.Remove(_skillId);
+-                }*/
+-                /* bool flag = (_isBuff ? (_buffDebuffId <= clearedBuffIndex) : (_buffDebuffId <= clearedDebuffIndex));
+-                flag2 = _despelable && flag;
+-                if (time >= _maxTime || IdleOnly || (long)Hp <= 0 || flag2)*/
+-                if ((buffDebuffFlag[_buffDebuffId] & 1) != 0)
+-                    break;
+-                yield return null;
++            if (MyGameCtrl.Instance.BattleStats.NeedsBuffFlow())
++                MyGameCtrl.Instance.BattleStats.RecordBuffDebuffStart(eventToken, this, _source, _kind, _isBuff, (long)_value.Values.Sum(v => v), _skillId, _actionId, _describe);
++            // The creator performs one synchronous MoveNext. Only subsequent
++            // top-level SYSTEM visits are scheduled. Preserve the strict > rule.
++            int steps = battleManager.CoroutineManager.LocalSystem != null ? TickMath.Count(_maxTime, false) : 0;
++            if (steps > 0)
++            {
++                var alarm = new TickAlarm(steps);
++                _coroutineDataSet.Alarm = alarm;
++                while (_coroutineDataSet.Enable)
++                {
++                    if (!isStopBuffDebuffEffectTimer && FlagDeltaTimeForPause && --alarm.Left == 0) break;
++                    if ((buffDebuffFlag[_buffDebuffId] & 1) != 0) break;
++                    yield return null;
++                }
++            }
++            else
++            {
++                float time = 0f;
++                while (_coroutineDataSet.Enable)
++                {
++                    if (!isStopBuffDebuffEffectTimer && FlagDeltaTimeForPause &&
++                        (time += BattleManager.DeltaTime_60fps) > _maxTime) break;
++                    if ((buffDebuffFlag[_buffDebuffId] & 1) != 0) break;
++                    yield return null;
++                }
+             }
+             /*
+@@ -8190,5 +8222,5 @@
+             // if (time >= _maxTime || flag2 || IdleOnly || _kind != BuffParamKind.MAX_HP)
+             {
+-                EnableBuffParam(_kind, _value, _enable: false, _source, _isBuff, _additional, _isShowIcon, _maxTime, _skillId: _skillId, _actionId: _actionId, _describe: _describe + ",结束");
++                EnableBuffParam(_kind, _value, _enable: false, _source, _isBuff, _additional, _isShowIcon, _maxTime, _skillId: _skillId, _actionId: _actionId, _describe: _describe == null ? null : _describe + ",结束");
+             }
+             else
+@@ -8208,5 +8240,6 @@
+                 }*/
+             }
+-            MyGameCtrl.Instance.BattleStats.RecordBuffDebuffEnd(eventToken);
++            if (MyGameCtrl.Instance.BattleStats.NeedsBuffFlow())
++                MyGameCtrl.Instance.BattleStats.RecordBuffDebuffEnd(eventToken);
+         }
+ 
+@@ -8286,5 +8319,7 @@
+           string _describe = null)
+         {
+-            if (_value.Values.All((LongWithEx _val) => _val == 0))
++            bool allZero=true;
++            foreach (var v in _value.Values) if (!(v == 0)) { allZero=false; break; }
++            if (allZero)
+             {
+                 return;
+@@ -8369,5 +8404,6 @@
+             while (enumerator.MoveNext())
+                 enumerator.Current.Key.SetBuffDebuff(_enable, enumerator.Current.Value, _kind, _source, battleLog, _additional);
+-            if (_kind == BuffParamKind.DEF || _kind == BuffParamKind.MAGIC_DEF)
++            if ((_kind == BuffParamKind.DEF || _kind == BuffParamKind.MAGIC_DEF) &&
++                MyGameCtrl.Instance.BattleStats.NeedsBossDef())
+             {
+                 MyGameCtrl.Instance.BattleStats.RecordBossDefEvent(this, _source, _kind, _skillId, _actionId, _describe ?? _kind.GetDescription());
+@@ -12541,5 +12577,5 @@
+         public void SetState(ActionState _state, int _nextSkillId = 0, int _skillId = 0, bool _quiet = false)
+         {
+-            string des = _state == ActionState.SKILL ? (unitActionController.skillDictionary.TryGetValue(_skillId,out var value)?value.SkillName:"UnknownSkill") : _state == ActionState.ATK ? "普攻" : _state.ToString();
++            string des = battleManager.skipping ? null : _state == ActionState.SKILL ? (unitActionController.skillDictionary.TryGetValue(_skillId,out var value)?value.SkillName:"UnknownSkill") : _state == ActionState.ATK ? "普攻" : _state.ToString();
+             SemanOnChangeState?.Invoke(UnitId, _state);
+             if (!battleManager.skipping)
+@@ -14276,8 +14312,12 @@
+             bool blackoutUnitContained = battleManager.BlackoutUnitTargetList.Contains(this);
+             BattleSpineController currentSpineCtrl;
++            BattleSpineController lastSpine = null;
++            int lastMotion = 0;
++            string joyName = null;
+             while (true)
+             {
+                 currentSpineCtrl = GetCurrentSpineCtrl();
+-                if (blackoutUnitContained && !battleManager.BlackoutUnitTargetList.Contains(this) && (long)Hp > 0L)
++                bool noLongerTarget = (blackoutUnitContained || CurrentState != 0) && !battleManager.BlackoutUnitTargetList.Contains(this);
++                if (blackoutUnitContained && noLongerTarget && (long)Hp > 0L)
+                 {
+                     resumeSpineWithTime();
+@@ -14311,13 +14351,16 @@
+                     yield break;
+                 }
+-                if (CurrentState != 0 && !battleManager.BlackoutUnitTargetList.Contains(this))
++                if (CurrentState != 0 && noLongerTarget)
+                 {
+                     isIdleDamage = false;
+                     yield break;
+                 }
+-                if (currentSpineCtrl.AnimationName == currentSpineCtrl.ConvertAnimeIdToAnimeName(eSpineCharacterAnimeId.JOY_LONG, MotionPrefix))
+-                {
+-                    yield break;
+-                }
++                if (currentSpineCtrl != lastSpine || lastMotion != MotionPrefix)
++                {
++                    lastSpine = currentSpineCtrl;
++                    lastMotion = MotionPrefix;
++                    joyName = currentSpineCtrl.ConvertAnimeIdToAnimeName(eSpineCharacterAnimeId.JOY_LONG,lastMotion);
++                }
++                if (currentSpineCtrl.AnimationName == joyName) yield break;
+                 if (CurrentState == ActionState.IDLE && !currentSpineCtrl.IsPlayAnime)
+                 {
+@@ -14769,5 +14812,14 @@
+         public bool PlayCutInFlag { get; set; }
+ 
+-        public bool PlayingNoCutinMotion { get; set; }
++        private bool _playingNoCutin;
++        public bool PlayingNoCutinMotion
++        {
++            get => _playingNoCutin;
++            set
++            {
++                if (value != _playingNoCutin) LocalBuffClock?.OnPauseChange();
++                _playingNoCutin = value;
++            }
++        }
+ 
+         public int UbUsedCount { get; set; }
+--- a/Assets/Scrips/PCRCalcularor/ABExTool.cs
++++ b/Assets/Scrips/PCRCalcularor/ABExTool.cs
+@@ -2700,5 +2700,5 @@
+             var prefabBundleName = "all_battleunitprefab_" + prefabId + ".unity3d";
+             var prefab = GetAssetBundleByName<GameObject>(prefabBundleName, "prefab", unitid > 200000);
+-#if DONT_USE_EX
++#if ENABLE_THREADING && !UNITY_5_3_OR_NEWER
+             // Only fully materialized prefabs are safe to keep without the backing battleunit files.
+             if (prefab != null && battleunitBundle != null &&
+--- a/Assets/Scrips/PCRCalcularor/SpineCreator.cs
++++ b/Assets/Scrips/PCRCalcularor/SpineCreator.cs
+@@ -1,2 +1,3 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ using PCR_cysp2skel;
+ using Spine;
+@@ -26,4 +27,16 @@
+             var cacheKey = (skinID, scale, useAB, p0, skinName, prefabOverride);
+             if (_skeletonCache.TryGetValue(cacheKey, out var val)) return val;
++            // Use the same reentrant gate as AssetBundle loads: a skeleton needs
++            // several underlying resources and should only be assembled once.
++            lock (ABExTool.loadBundleLock)
++            {
++                if (_skeletonCache.TryGetValue(cacheKey,out val)) return val;
++                return CreateColdSkeleton(skinID,scale,useAB,p0,skinName,prefabOverride);
++            }
++        }
++
++        private SkeletonDataAsset CreateColdSkeleton(int skinID,float scale,bool useAB,string p0,string skinName,int prefabOverride)
++        {
++            var cacheKey = (skinID,scale,useAB,p0,skinName,prefabOverride);
+ #endif
+             //int skinID = prefabID >= 200000 ? prefabID : prefabID + 30;
+--- a/Assets/Spine/spine-csharp/AnimationState.cs
++++ b/Assets/Spine/spine-csharp/AnimationState.cs
+@@ -1,2 +1,3 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ using System;
+ using System.Collections.Generic;
+@@ -95,6 +96,23 @@
+ 		public void Update(float delta)
+ 		{
+-			delta *= timeScale;
+-			TrackEntry[] items = tracks.Items;
++            delta *= timeScale;
++            TrackEntry[] items = tracks.Items;
++#if ENABLE_THREADING
++            // Exact fast path for a single track with no callbacks pending.
++            // TrackTime stays a sequence of float additions, not delta * ticks.
++            if (tracks.Count == 1 && queue.IsEmpty)
++            {
++                var sole = items[0];
++                if (sole == null) return;
++                if (sole.delay <= 0f && sole.next == null && sole.mixingFrom == null &&
++                    sole.nextTrackLast < sole.trackEnd)
++                {
++                    sole.animationLast = sole.nextAnimationLast;
++                    sole.trackLast = sole.nextTrackLast;
++                    sole.trackTime += delta * sole.timeScale;
++                    return;
++                }
++            }
++#endif
+ 			int i = 0;
+ 			for (int count = tracks.Count; i < count; i++)
+--- a/Assets/Spine/spine-csharp/other/EventQueue.cs
++++ b/Assets/Spine/spine-csharp/other/EventQueue.cs
+@@ -1,2 +1,3 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ using System;
+ using System.Diagnostics;
+@@ -43,4 +44,5 @@
+ 
+ 		internal bool drainDisabled;
++        internal bool IsEmpty => eventQueueEntries.Count == 0;
+ 
+ 		private readonly AnimationState state;
+@@ -102,5 +104,5 @@
+ 		internal void Drain()
+ 		{
+-			if (drainDisabled)
++			if (drainDisabled || eventQueueEntries.Count == 0)
+ 			{
+ 				return;
+--- a/PCRCalculatorServer/ApiController.cs
++++ b/PCRCalculatorServer/ApiController.cs
+@@ -1,5 +1,7 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ using Elements;
+ using Elements.Battle;
+ using Microsoft.AspNetCore.Mvc;
++using Microsoft.AspNetCore.Http;
+ using Org.BouncyCastle.Ocsp;
+ using PCRCaculator;
+@@ -38,7 +40,18 @@
+ 
+         [HttpPost("/simulate")]
+-        public async Task<BattleSimulationResponse[]> Simulate(BattleSimulationRequest[] battleRequest)
++        public async Task<ActionResult<BattleSimulationResponse[]>> Simulate(BattleSimulationRequest[] battleRequest)
+         {
+             battleRequest ??= Array.Empty<BattleSimulationRequest>();
++            if (OriginalService.Available && battleRequest.Length>0 &&
++                (serverOptions.DebugMode || Array.Exists(battleRequest,q => !OriginalService.Standard(q))))
++            {
++                await HttpContext.RequestServices.GetRequiredService<OriginalService>().Forward(HttpContext,serverOptions.DebugMode);
++                return new EmptyResult();
++            }
++#if DONT_USE_EX
++            Response.Headers["X-MZQ-Engine"]="local-ticks";
++#else
++            Response.Headers["X-MZQ-Engine"]="local-ticks-expected";
++#endif
+ 
+             var (expandedRequests, requestMap, groupSizes) = ExpandRequests(battleRequest);
+@@ -57,5 +70,10 @@
+             }
+ 
+-            using var sema = new Semaphore(0, expandedRequests.Count);
++            var remaining = expandedRequests.Count;
++            var complete = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
++            void FinishedOne()
++            {
++                if (Interlocked.Decrement(ref remaining) == 0) complete.TrySetResult(true);
++            }
+ 
+             var response = new BattleSimulationResponse[expandedRequests.Count];
+@@ -65,5 +83,5 @@
+                 Debug.LogError($"[BattleSimulationServer] StartByServer 失败: {ex.Message}\n{ex.StackTrace}");
+                 response[index] = CreateFailedResponse($"StartByServer 失败: {ex.Message}");
+-                sema.Release();
++                FinishedOne();
+             }
+ 
+@@ -158,5 +176,5 @@
+                 finally
+                 {
+-                    sema.Release();
++                    FinishedOne();
+                 }
+             }
+@@ -174,9 +192,5 @@
+             }
+ 
+-            await Task.Run(() =>
+-            {
+-                for (var i = 0; i < expandedRequests.Count; ++i)
+-                    sema.WaitOne();
+-            });
++            await complete.Task.ConfigureAwait(false);
+             return AggregateResponses(battleRequest.Length, groupSizes, requestMap, response);
+         }
+@@ -336,4 +350,5 @@
+         public void ConfigureServices(IServiceCollection services)
+         {
++            services.AddSingleton<OriginalService>();
+             services.AddSingleton<ArenaModelProvider>();
+             services.AddControllers()
+@@ -352,4 +367,13 @@
+             app.UseDeveloperExceptionPage();
+ 
++            if (OriginalService.Available)
++            {
++                app.Use(async (ctx,next) =>
++                {
++                    if (ctx.Request.Path.StartsWithSegments("/simulate"))
++                        ctx.Request.EnableBuffering(512*1024);
++                    await next(ctx);
++                });
++            }
+             app.UseRouting();
+ 
+--- a/PCRCalculatorServer/ThreadController.cs
++++ b/PCRCalculatorServer/ThreadController.cs
+@@ -1,2 +1,3 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ using Elements;
+ using Elements.Battle;
+@@ -23,7 +24,17 @@
+     private readonly BlockingCollection<(BattleSimulationRequest request, Action callback, Action<Exception> callbackFailed)> queue = new();
+ 
++    private static readonly bool UseTicks = Environment.GetEnvironmentVariable("MZQ_TICKS") != "0";
++
+     public ThreadController(int? workerNum = null)
+     {
+         int effectiveWorkerNum = workerNum ?? ProcessorHelper.GetTotalLogicalProcessorCount();
++        if (int.TryParse(Environment.GetEnvironmentVariable("MZQ_TICK_WORKERS"), out var count) &&
++            count > 0 && count < effectiveWorkerNum) effectiveWorkerNum = count;
++        Console.WriteLine("[LocalTicks 1] AGPL 1b311340, modified by Codex, 2026-12-15. Timers: " + UseTicks);
++#if DONT_USE_EX
++        Console.WriteLine("[LocalTicks] sampled damage mode");
++#else
++        Console.WriteLine("[LocalTicks] expectation mode");
++#endif
+         
+         Console.WriteLine($"[ThreadController] 检测到处理器组数: {ProcessorHelper.GetProcessorGroupCount()}, 总逻辑处理器数: {ProcessorHelper.GetTotalLogicalProcessorCount()}, 使用线程数: {effectiveWorkerNum}");
+@@ -138,4 +149,5 @@
+             BattleManager.Instance.battleFinishedProcessed = false;
+ 
++            BattleManager.Instance.CoroutineManager.UseTickStream(UseTicks && PCRCalculatorServer.OriginalService.Standard(request));
+             MyGameCtrl.Instance.StartByServer(request);
+ 
+--- a/PCRCalculatorServer/UnityEngine/IlEmitInstantiator.cs
++++ b/PCRCalculatorServer/UnityEngine/IlEmitInstantiator.cs
+@@ -1,2 +1,3 @@
++// LocalTicks 2, Codex, 2026-12-21. See LICENSE and NOTICE.md.
+ using System;
+ using System.Collections;
+@@ -268,6 +269,12 @@
+         if (!instantiator.TryGetValue(original, out var val))
+         {
+-            val = BuildObjectInstantiator(original);
+-            instantiator[original] = val;
++            lock (instantiator)
++            {
++                if (!instantiator.TryGetValue(original, out val))
++                {
++                    val = BuildObjectInstantiator(original);
++                    instantiator[original] = val;
++                }
++            }
+         }
+         lock (val)

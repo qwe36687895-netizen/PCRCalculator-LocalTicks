@@ -1,0 +1,8 @@
+/engine/
+/base/
+/bin/
+/obj/
+/tests/bin/
+/tests/obj/
+*.zip
+__pycache__/
