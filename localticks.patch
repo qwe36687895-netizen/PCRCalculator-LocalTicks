@@ -1029,7 +1029,7 @@
          int effectiveWorkerNum = workerNum ?? ProcessorHelper.GetTotalLogicalProcessorCount();
 +        if (int.TryParse(Environment.GetEnvironmentVariable("MZQ_TICK_WORKERS"), out var count) &&
 +            count > 0 && count < effectiveWorkerNum) effectiveWorkerNum = count;
-+        Console.WriteLine("[LocalTicks 1] AGPL 1b311340, modified by Codex, 2026-12-15. Timers: " + UseTicks);
++        Console.WriteLine("[LocalTicks 2] Upstream a626800d, modified with Codex, 2026-12-21. Source: https://github.com/qwe36687895-netizen/PCRCalculator-LocalTicks - Timers: " + UseTicks);
 +#if DONT_USE_EX
 +        Console.WriteLine("[LocalTicks] sampled damage mode");
 +#else

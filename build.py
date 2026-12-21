@@ -35,6 +35,8 @@ def prepare(archive):
         if engine.resolve() not in file.parents:raise ValueError(name)
         file.write_bytes((file.read_text(encoding='utf-8-sig').rstrip('\n')+'\n').encode('utf-8'))
     run('git','-c','apply.whitespace=nowarn','apply','--no-index','--verbose',patch,cwd=engine)
+    if '[LocalTicks 2]' not in (engine/'PCRCalculatorServer/ThreadController.cs').read_text(encoding='utf-8-sig'):
+        raise RuntimeError('LocalTicks changes were not applied')
     for src in (ROOT/'server').iterdir():
         if src.is_file():shutil.copyfile(src,engine/'PCRCalculatorServer'/src.name)
 def build():
